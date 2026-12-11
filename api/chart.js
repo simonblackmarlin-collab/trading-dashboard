@@ -7,6 +7,8 @@ export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Methods', 'GET');
 
   const { symbol } = req.query;
+  // ?days=N (max 90) — the Scorecard asks for 90 so 20-day results can still be measured weeks later
+  const days = Math.min(90, Math.max(1, parseInt(req.query.days, 10) || 30));
   if (!symbol) return res.status(400).json({ error: 'Missing symbol' });
 
   try {
@@ -32,7 +34,7 @@ export default async function handler(req, res) {
         close: closes[i] ? Math.round(closes[i] * 100) / 100 : null,
       }))
       .filter(p => p.close !== null)
-      .slice(-30);
+      .slice(-days);
 
     if (!points.length) return res.status(404).json({ error: 'No valid points' });
 

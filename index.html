@@ -805,6 +805,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14
     <div class="tab" id="dt-sell" onclick="goTab('sell',this)">🔴 Sell Signals</div>
     <div class="tab" id="dt-scanner" onclick="goTab('scanner',this)">🔭 Scanner</div>
     <div class="tab" id="dt-backtest" onclick="goTab('backtest',this)">📊 Backtest</div>
+    <div class="tab" id="dt-scorecard" onclick="goTab('scorecard',this)">🏁 Scorecard</div>
     <div class="tab" id="dt-earnings" onclick="goTab('earnings',this)">📅 Earnings</div>
     <div class="tab" id="dt-smart-alerts" onclick="goTab('smart-alerts',this)">🔔 Alerts</div>
     <div class="tab" id="dt-heatmap" onclick="goTab('heatmap',this)">🌡 Heatmap</div>
@@ -1003,6 +1004,16 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14
   </div>
   <div id="btStatus" style="font-size:12px;color:var(--text3);margin-bottom:8px"></div>
   <div id="btResults"><div class="no-r">Click ▶ Run Backtest to load 3-month return data</div></div>
+</div>
+
+<!-- PICK SCORECARD -->
+<div id="tab-scorecard" class="pg">
+  <div class="bt-header">
+    <div><div style="font-size:15px;font-weight:600;color:var(--text)">🏁 Pick Scorecard</div><div style="font-size:11px;color:var(--text3);margin-top:3px">Do StockMate's picks actually beat simply holding SPY?</div></div>
+    <button class="bt-run-btn" id="scRunBtn" onclick="renderScorecard(true)">↻ Update results</button>
+  </div>
+  <div class="alert al-a" style="margin-bottom:12px"><span>ℹ</span><span>Each trading day, the first time you open 🎯 Picks, the top 10 picks are saved here with their price and SPY's price at that moment. After 5 and 20 trading days, each pick's return is compared with SPY over the same period. Results are saved in this browser only.</span></div>
+  <div id="sc-content"><div class="no-r">Loading…</div></div>
 </div>
 
 <!-- PAPER TRADING -->
@@ -1241,6 +1252,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14
     <div class="more-drawer-item" id="md-sell" onclick="moreNav('sell',this)"><span class="more-item-icon">🔴</span><span class="more-item-label">Sell Signals</span></div>
     <div class="more-drawer-item" id="md-scanner" onclick="moreNav('scanner',this)"><span class="more-item-icon">🔭</span><span class="more-item-label">Scanner</span></div>
     <div class="more-drawer-item" id="md-backtest" onclick="moreNav('backtest',this)"><span class="more-item-icon">📊</span><span class="more-item-label">Backtest</span></div>
+    <div class="more-drawer-item" id="md-scorecard" onclick="moreNav('scorecard',this)"><span class="more-item-icon">🏁</span><span class="more-item-label">Scorecard</span></div>
     <div class="more-drawer-item" id="md-earnings" onclick="moreNav('earnings',this)"><span class="more-item-icon">📅</span><span class="more-item-label">Earnings</span></div>
     <div class="more-drawer-item" id="md-smart-alerts" onclick="moreNav('smart-alerts',this)"><span class="more-item-icon">🔔</span><span class="more-item-label">Alerts</span></div>
     <div class="more-drawer-item" id="md-heatmap" onclick="moreNav('heatmap',this)"><span class="more-item-icon">🌡</span><span class="more-item-label">Heatmap</span></div>
@@ -1451,43 +1463,56 @@ async function fetchNews(symbol){
 }
 
 // ── LOAD PRICES ───────────────────────────────────────────────────────────────
+// Apply one quote to the price map and to the stock objects that use it
+function applyQuote(t,data){
+  prices[t]=data;
+  if(t==='SPY')window._spyChange=parseFloat(data.changePercent.toFixed(2));
+  const s=STOCKS.find(x=>x.t===t);
+  if(s){s.mom=data.changePercent>0.5;s.ytd=s.ytdBase?((data.price-s.ytdBase)/s.ytdBase*100):0;s.c=parseFloat(data.changePercent.toFixed(2));s.p=data.price;}
+  const sc=CANDIDATES.find(x=>x.t===t);
+  if(sc){sc.mom=data.changePercent>0.5;sc.c=parseFloat(data.changePercent.toFixed(2));sc.p=data.price;}
+}
+// All prices in one request via /api/prices (Yahoo batch quotes, cached 60s at Vercel's edge)
+async function fetchBulkPrices(tickers){
+  try{
+    const r=await fetch(`/api/prices?symbols=${tickers.map(encodeURIComponent).join(',')}`,{signal:AbortSignal.timeout(15000)});
+    if(!r.ok)return null;const d=await r.json();
+    return d&&d.quotes&&Object.keys(d.quotes).length?d.quotes:null;
+  }catch{return null;}
+}
+// Fetch a list one-by-one but several at a time (fallback only)
+async function fetchPricesConcurrent(tickers,onEach,limit=6){
+  let i=0;
+  const worker=async()=>{while(i<tickers.length){const t=tickers[i++];const data=await fetchPrice(t);if(data){applyQuote(t,data);if(onEach)onEach(t);}}};
+  await Promise.all(Array.from({length:Math.min(limit,tickers.length)},worker));
+}
 async function loadAllPrices(){
   setLoading(true);
   const tickers=[...new Set(STOCKS.map(s=>s.t))];
-  const total=tickers.length;let loaded=0,failed=[];
-  updateStatus(`Connecting… loading 0 / ${total}`,'a');
-  for(const t of tickers){
-    const data=await fetchPrice(t);
-    if(data){
-      prices[t]=data;
-      if(t==='SPY')window._spyChange=parseFloat(data.changePercent.toFixed(2));
-      const s=STOCKS.find(x=>x.t===t);
-      if(s){s.mom=data.changePercent>0.5;s.ytd=s.ytdBase?((data.price-s.ytdBase)/s.ytdBase*100):0;s.c=parseFloat(data.changePercent.toFixed(2));s.p=data.price;}
-      const sc=CANDIDATES.find(x=>x.t===t);
-      if(sc){sc.mom=data.changePercent>0.5;sc.c=parseFloat(data.changePercent.toFixed(2));sc.p=data.price;}
-      loaded++;updateStatus(`Loading ${loaded} / ${total} — ${t} ✓`,'a');updateTickerStrip();
-    }else{failed.push(t);}
-    await sleep(200);
+  const allTickers=[...new Set([...tickers,...CANDIDATES.map(s=>s.t),'SPY'])];
+  const total=tickers.length;let loaded=0;
+  updateStatus(`Loading prices for ${allTickers.length} stocks…`,'a');
+  const t0=performance.now();
+  const bulk=await fetchBulkPrices(allTickers);
+  window._bulkOk=!!bulk;
+  if(bulk){
+    for(const [t,q] of Object.entries(bulk)){applyQuote(t,{price:q.price,prev:q.prev,change:q.change,changePercent:q.changePercent});}
+    updateTickerStrip();
   }
-  if(failed.length>0){
-    updateStatus(`Retrying ${failed.length} tickers…`,'a');await sleep(3000);
-    for(const t of failed){
-      const data=await fetchPrice(t);
-      if(data){
-        prices[t]=data;
-        const s=STOCKS.find(x=>x.t===t);if(s){s.mom=data.changePercent>0.5;s.c=parseFloat(data.changePercent.toFixed(2));s.p=data.price;}
-        const sc=CANDIDATES.find(x=>x.t===t);if(sc){sc.mom=data.changePercent>0.5;sc.c=parseFloat(data.changePercent.toFixed(2));sc.p=data.price;}
-        loaded++;updateTickerStrip();
-      }
-      await sleep(400);
-    }
+  // Fallback: anything in the pool still missing (or everything, if the bulk call failed)
+  const missing=tickers.filter(t=>!prices[t]);
+  if(missing.length){
+    updateStatus(bulk?`Filling in ${missing.length} missing prices…`:`Loading 0 / ${total}…`,'a');
+    await fetchPricesConcurrent(missing,()=>{loaded++;if(!bulk)updateStatus(`Loading ${loaded} / ${missing.length}`,'a');});
   }
+  window._priceLoadMs=Math.round(performance.now()-t0);
   pricesLoaded=true;setLoading(false);
   STOCKS.forEach(s=>{s.score=calcMomentumScore(s);});
   selectDynamicPool();
-  const fl=Object.keys(prices).length,ff=tickers.filter(t=>!prices[t]);
+  const fl=tickers.filter(t=>prices[t]).length,ff=tickers.filter(t=>!prices[t]);
+  const secs=(window._priceLoadMs/1000).toFixed(1);
   if(fl>=total*0.9){
-    updateStatus(`✓ ${fl}/${total} loaded · Dynamic pool active · ${new Date().toLocaleTimeString()}`,'g');
+    updateStatus(`✓ ${Object.keys(prices).length} prices in ${secs}s · Dynamic pool active · ${new Date().toLocaleTimeString()}`,'g');
     const b=document.getElementById('picks-loading-banner');if(b)b.style.display='none';
   }
   else updateStatus(`⚠ ${fl}/${total} loaded · Missing: ${ff.slice(0,6).join(', ')}`,'r');
@@ -1734,7 +1759,7 @@ function selectDynamicPool(){
 function renderAll(){
   renderRotationInfo();renderWatchlist();renderMarketSummary();renderHealthScore();
   checkSmartAlerts();populateTickerSelect();
-  document.getElementById('price-source').textContent=`Prices via Finnhub · ${STOCKS.length} stocks from ${CANDIDATES.length} candidates · ${new Date().toLocaleTimeString()} · Not financial advice`;
+  document.getElementById('price-source').textContent=`Prices via ${window._bulkOk?'Yahoo':'Finnhub'} · ${STOCKS.length} stocks from ${CANDIDATES.length} candidates · ${new Date().toLocaleTimeString()} · Not financial advice`;
   if(document.getElementById('tab-smart-alerts')?.classList.contains('on'))generateSmartAlerts();
   if(document.getElementById('tab-community')?.classList.contains('on'))renderCommunity();
   if(document.getElementById('tab-digest')?.classList.contains('on'))renderWeeklyDigest();
@@ -2382,6 +2407,7 @@ function renderRecommendations(){
     seenTickers.add(s.t);
     return true;
   }).sort((a,b)=>b.score-a.score);
+  recordDailyPicks(scored);
   if(!scored.length){container.innerHTML='<div class="no-r">Not enough data — load prices and run backtest first</div>';return;}
   window._recStocks=scored;
   // Sector diversity: max 1 stock per sector in Highly, max 2 in High
@@ -2464,7 +2490,7 @@ const ALL_PILLS=[{id:'all',label:'🔥 Top picks'},{id:'momentum',label:'📈 Mo
 function getHiddenPills(){try{return JSON.parse(localStorage.getItem('hiddenPills')||'[]');}catch{return[];}}
 function saveHiddenPills(arr){localStorage.setItem('hiddenPills',JSON.stringify(arr));}
 function applyPillVisibility(){const hidden=getHiddenPills();ALL_PILLS.forEach(p=>{const el=document.querySelector(`.pill[data-filter="${p.id}"]`);if(el)el.style.display=hidden.includes(p.id)?'none':''});}
-const ALL_TABS=[{id:'sell',label:'🔴 Sell Signals'},{id:'scanner',label:'🔭 Breakout Scanner'},{id:'backtest',label:'📊 Backtest'},{id:'earnings',label:'📅 Earnings Calendar'},{id:'smart-alerts',label:'🔔 Smart Alerts'},{id:'heatmap',label:'🌡 Sector Heatmap'},{id:'compare',label:'⚖️ Compare Stocks'},{id:'journal',label:'📓 Decision Journal'},{id:'watchlist-alerts',label:'🎯 My Alerts'},{id:'paper',label:'🧪 Paper Trading'},{id:'learn',label:'📚 Learning Journey'},{id:'community',label:'👥 Community'},{id:'digest',label:'📬 Weekly Digest'}];
+const ALL_TABS=[{id:'sell',label:'🔴 Sell Signals'},{id:'scanner',label:'🔭 Breakout Scanner'},{id:'backtest',label:'📊 Backtest'},{id:'scorecard',label:'🏁 Pick Scorecard'},{id:'earnings',label:'📅 Earnings Calendar'},{id:'smart-alerts',label:'🔔 Smart Alerts'},{id:'heatmap',label:'🌡 Sector Heatmap'},{id:'compare',label:'⚖️ Compare Stocks'},{id:'journal',label:'📓 Decision Journal'},{id:'watchlist-alerts',label:'🎯 My Alerts'},{id:'paper',label:'🧪 Paper Trading'},{id:'learn',label:'📚 Learning Journey'},{id:'community',label:'👥 Community'},{id:'digest',label:'📬 Weekly Digest'}];
 function getHiddenTabs(){try{return JSON.parse(localStorage.getItem('hiddenTabs')||'[]');}catch{return[];}}
 function saveHiddenTabs(arr){localStorage.setItem('hiddenTabs',JSON.stringify(arr));}
 function applyTabVisibility(){
@@ -2484,11 +2510,110 @@ function closeSettings(){document.getElementById('settingsOverlay').classList.re
 function togglePill(id,visible){let hidden=getHiddenPills();if(visible)hidden=hidden.filter(h=>h!==id);else if(!hidden.includes(id))hidden.push(id);saveHiddenPills(hidden);}
 function toggleTab(id,visible){let hidden=getHiddenTabs();if(visible)hidden=hidden.filter(h=>h!==id);else if(!hidden.includes(id))hidden.push(id);saveHiddenTabs(hidden);applyTabVisibility();}
 
+// ── PICK SCORECARD ────────────────────────────────────────────────────────────
+// Records the top picks once per trading day, then measures them against SPY
+// after 5 and 20 trading days. Stored in localStorage (this browser only).
+const SC_KEY='sm_scorecard_v1',SC_TOP=10,SC_HORIZONS=[5,20];
+function scLoad(){try{const d=JSON.parse(localStorage.getItem(SC_KEY)||'[]');return Array.isArray(d)?d:[];}catch{return[];}}
+function scSave(log){try{localStorage.setItem(SC_KEY,JSON.stringify(log.slice(-250)));}catch{}}
+function scEtDate(d=new Date()){return new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(d);}
+function scEtWeekday(d=new Date()){return new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',weekday:'short'}).format(d);}
+function recordDailyPicks(scored){
+  try{
+    if(!pricesLoaded||!prices.SPY||!scored||!scored.length)return;
+    const wd=scEtWeekday();if(wd==='Sat'||wd==='Sun')return;
+    const today=scEtDate();const log=scLoad();
+    if(log.some(r=>r.date===today))return;
+    const picks=scored.slice(0,SC_TOP).map(s=>({t:s.t,entry:px(s.t)||s.p||null,score:s.score})).filter(p=>p.entry);
+    if(!picks.length)return;
+    log.push({date:today,ts:Date.now(),spy:prices.SPY.price,full:Object.keys(fundamentals).length>0,picks,res:{}});
+    scSave(log);
+  }catch(e){console.warn('scorecard record failed',e);}
+}
+// Close on the h-th trading day after `date`; null if not reached yet or not in the window
+function scCloseAfter(points,date,h){
+  if(!points||!points.length||points[0].date>date)return null;
+  const after=points.filter(p=>p.date>date);
+  return after.length>=h?after[h-1].close:null;
+}
+async function scFetchCloses(t){
+  try{const r=await fetch(`/api/chart?symbol=${encodeURIComponent(t)}&days=90`,{signal:AbortSignal.timeout(10000)});
+    if(!r.ok)return null;const d=await r.json();return d&&d.points?d.points:null;}catch{return null;}
+}
+// Fill in 5/20-day results that have become measurable; results are stored once and kept
+async function scSettle(log){
+  const need=new Set();
+  log.forEach(r=>SC_HORIZONS.forEach(h=>{if(r.res?.['h'+h])return;need.add('SPY');r.picks.forEach(p=>need.add(p.t));}));
+  if(!need.size)return false;
+  const list=[...need],closes={};let i=0;
+  const worker=async()=>{while(i<list.length){const t=list[i++];closes[t]=await scFetchCloses(t);}};
+  await Promise.all(Array.from({length:Math.min(6,list.length)},worker));
+  let changed=false;
+  log.forEach(r=>{
+    r.res=r.res||{};
+    SC_HORIZONS.forEach(h=>{
+      const key='h'+h;if(r.res[key])return;
+      const spyClose=scCloseAfter(closes.SPY,r.date,h);if(spyClose==null)return;
+      const rows=r.picks.map(p=>{const c=scCloseAfter(closes[p.t],r.date,h);return c==null?null:{t:p.t,ret:(c/p.entry-1)*100};}).filter(Boolean);
+      if(rows.length<Math.ceil(r.picks.length/2))return; // too much missing data — try again later
+      r.res[key]={spy:(spyClose/r.spy-1)*100,picks:rows};changed=true;
+    });
+  });
+  return changed;
+}
+function scAvg(a){return a.length?a.reduce((x,y)=>x+y,0)/a.length:null;}
+function scPct(v){return v==null?'—':`<span class="${colCls(v)}">${fmtChg(v)}</span>`;}
+async function renderScorecard(force){
+  const el=document.getElementById('sc-content');const btn=document.getElementById('scRunBtn');
+  let log=scLoad();
+  if(!log.length){
+    el.innerHTML=`<div style="text-align:center;padding:24px 16px;color:var(--text3)"><div style="font-size:32px;margin-bottom:10px">🏁</div><div style="font-size:14px;font-weight:600;color:var(--text);margin-bottom:6px">No picks recorded yet</div><div style="font-size:12px">Open 🎯 Picks today and the top ${SC_TOP} will be saved here automatically. The first 5-day results appear after a week of trading.</div></div>`;
+    return;
+  }
+  if(btn){btn.disabled=true;btn.textContent='⏳ Updating…';}
+  el.innerHTML='<div class="no-r">Checking results…</div>';
+  try{if(await scSettle(log))scSave(log);}catch(e){console.warn('scorecard settle failed',e);}
+  if(btn){btn.disabled=false;btn.textContent='↻ Update results';}
+  // Summary per horizon
+  const summary=SC_HORIZONS.map(h=>{
+    const done=log.filter(r=>r.res?.['h'+h]);
+    const pickRets=[],excess=[];let beat=0,n=0;
+    done.forEach(r=>{const x=r.res['h'+h];x.picks.forEach(p=>{pickRets.push(p.ret);excess.push(p.ret-x.spy);n++;if(p.ret>x.spy)beat++;});});
+    return{h,days:done.length,n,avg:scAvg(pickRets),spy:scAvg(done.map(r=>r.res['h'+h].spy)),excess:scAvg(excess),hit:n?beat/n*100:null};
+  });
+  const card=s=>{
+    if(!s.days)return`<div class="sbox" style="flex:1;min-width:220px"><div class="sbox-t">After ${s.h} trading days</div><div style="font-size:12px;color:var(--text3)">No results yet — needs picks that are at least ${s.h} trading days old.</div></div>`;
+    const good=s.excess>0;
+    return`<div class="sbox" style="flex:1;min-width:220px"><div class="sbox-t">After ${s.h} trading days</div>
+      <div style="font-size:24px;font-weight:600;color:${good?'var(--green)':'var(--red)'}">${s.excess>=0?'+':''}${s.excess.toFixed(2)}%</div>
+      <div style="font-size:11px;color:var(--text3);margin-bottom:8px">average pick vs SPY</div>
+      <div style="font-size:12px;line-height:1.7">Picks averaged ${scPct(s.avg)} · SPY ${scPct(s.spy)}<br>${s.hit.toFixed(0)}% of picks beat SPY · ${s.n} picks over ${s.days} day${s.days>1?'s':''}</div></div>`;
+  };
+  const totalDays=log.length;
+  const verdict=(()=>{const s20=summary[1],s5=summary[0];const s=s20.days>=10?s20:s5.days>=10?s5:null;
+    if(!s)return`<div class="alert al-a" style="margin-bottom:12px"><span>⏳</span><span>${totalDays} day${totalDays>1?'s':''} recorded. Give it about a month (20+ trading days with results) before drawing conclusions — a few days can be luck either way.</span></div>`;
+    return s.excess>0&&s.hit>=50
+      ?`<div class="alert al-g" style="margin-bottom:12px"><span>✓</span><span>So far the picks are beating SPY by ${s.excess.toFixed(2)}% on average over ${s.h} days, across ${s.n} picks. Keep tracking — the result means more the longer it holds.</span></div>`
+      :`<div class="alert al-r" style="margin-bottom:12px"><span>!</span><span>So far the picks are not beating SPY over ${s.h} days (${s.excess>=0?'+':''}${s.excess.toFixed(2)}% on average, ${s.hit.toFixed(0)}% beat it). Simply holding SPY would have done as well or better.</span></div>`;})();
+  // Day-by-day table, newest first
+  const rows=[...log].reverse().map(r=>{
+    const live=r.picks.map(p=>{const now=px(p.t);return now?{t:p.t,ret:(now/p.entry-1)*100}:{t:p.t,ret:null};});
+    const spyNow=prices.SPY?(prices.SPY.price/r.spy-1)*100:null;
+    const liveAvg=scAvg(live.filter(p=>p.ret!=null).map(p=>p.ret));
+    const h=k=>{const x=r.res?.[k];if(!x)return'<span style="color:var(--text3)">pending</span>';const a=scAvg(x.picks.map(p=>p.ret));return`${scPct(a-x.spy)}`;};
+    const chips=live.map(p=>`<span style="display:inline-block;margin:1px 4px 1px 0;font-family:var(--mono);font-size:11px">${p.t} ${p.ret==null?'':`<span class="${colCls(p.ret)}">${p.ret>=0?'+':''}${p.ret.toFixed(1)}%</span>`}</span>`).join('');
+    return`<tr><td style="white-space:nowrap"><strong>${r.date}</strong>${r.full?'':'<br><small style="color:var(--text3)">quick analysis</small>'}</td><td>${chips}</td><td>${scPct(liveAvg)}<br><small style="color:var(--text3)">SPY ${spyNow==null?'—':fmtChg(spyNow)}</small></td><td>${h('h5')}</td><td>${h('h20')}</td></tr>`;
+  }).join('');
+  el.innerHTML=`${verdict}<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">${summary.map(card).join('')}</div>
+    <div class="sbox"><div class="sbox-t">Day by day</div><div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Picked on</th><th>Top ${SC_TOP} picks · return since</th><th>Avg since</th><th>vs SPY 5d</th><th>vs SPY 20d</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div style="font-size:11px;color:var(--text3);margin-top:8px">Returns use the price when the pick was saved and the closing price 5 or 20 trading days later. "Quick analysis" means picks were saved before ▶ Run Full Analysis added analyst and earnings data. Not financial advice.</div></div>`;
+}
+
 function goTab(id,el){
   document.querySelectorAll('.pg').forEach(p=>p.classList.remove('on'));
   document.querySelectorAll('.tab').forEach(t=>t.classList.remove('on'));
   document.getElementById('tab-'+id).classList.add('on');if(el)el.classList.add('on');
-  if(id==='sell')renderSellSignals();if(id==='scanner')renderScanner();if(id==='backtest')renderBtResults();
+  if(id==='sell')renderSellSignals();if(id==='scorecard')renderScorecard();if(id==='scanner')renderScanner();if(id==='backtest')renderBtResults();
   if(id==='recommendations')renderRecommendations();if(id==='pool')renderPoolTab();
   if(id==='earnings')renderEarningsCalendar();if(id==='smart-alerts')generateSmartAlerts();
   if(id==='paper')renderPaperPortfolio();if(id==='learn')renderLearnJourney();
@@ -2582,12 +2707,10 @@ async function backgroundLoadRemaining(){
   const loaded=new Set(Object.keys(prices));
   const remaining=CANDIDATES.filter(s=>!loaded.has(s.t));
   if(!remaining.length){selectDynamicPool();renderAll();renderPoolTab();return;}
+  // With the bulk load, candidates missing here are ones Yahoo doesn't cover — don't retry them one by one
+  if(window._bulkOk){selectDynamicPool();renderAll();renderPoolTab();return;}
   updateStatus(`Background: scoring ${remaining.length} more candidates…`,'a');
-  for(const s of remaining){
-    const data=await fetchPrice(s.t);
-    if(data){prices[s.t]=data;s.mom=data.changePercent>0.5;s.c=parseFloat(data.changePercent.toFixed(2));s.p=data.price;s.score=calcMomentumScore(s);}
-    await sleep(200);
-  }
+  await fetchPricesConcurrent(remaining.map(s=>s.t),t=>{const s=CANDIDATES.find(x=>x.t===t);if(s)s.score=calcMomentumScore(s);},4);
   selectDynamicPool();STOCKS.forEach(s=>{s.score=calcMomentumScore(s);});
   renderAll();renderWatchlist();renderPoolTab();
   updateStatus(`✓ Dynamic pool updated · ${STOCKS.length} from ${CANDIDATES.length} candidates · ${new Date().toLocaleTimeString()}`,'g');
