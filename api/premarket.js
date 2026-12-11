@@ -1,3 +1,5 @@
+import { yahooJson } from './_yahoo.js';
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Cache-Control', 's-maxage=300'); // cache 5 mins
@@ -12,8 +14,8 @@ export default async function handler(req, res) {
     const futuresTickers = ['ES=F', 'NQ=F', 'YM=F', 'CL=F', 'GC=F'];
     const futuresUrl = `https://query1.finance.yahoo.com/v7/finance/quote?symbols=${futuresTickers.join(',')}&fields=symbol,shortName,regularMarketPrice,regularMarketChange,regularMarketChangePercent,preMarketPrice,preMarketChange,preMarketChangePercent`;
 
-    const futuresRes = await fetch(futuresUrl, { headers });
-    const futuresData = await futuresRes.json();
+    // v7 quote needs Yahoo's cookie + crumb now (see _yahoo.js)
+    const futuresData = await yahooJson(futuresUrl);
     const futuresQuotes = futuresData?.quoteResponse?.result || [];
 
     const futures = futuresQuotes.map(q => ({

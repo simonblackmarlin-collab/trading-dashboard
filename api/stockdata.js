@@ -1,7 +1,11 @@
 // api/stockdata.js — pre-momentum signals for one stock
 // GET /api/stockdata?symbol=GOOG
 
-const FINNHUB_KEY = process.env.FINNHUB_KEY || 'd77fes9r01qp6aflfiigd77fes9r01qp6aflfij0';
+import { yahooDailyCloses } from './_yahoo.js';
+
+// Finnhub is now only used for earnings dates + analyst ratings (both on the free plan).
+// Price and daily history come from Yahoo, because Finnhub's /stock/candle is paid-only.
+const FINNHUB_KEY = process.env.FINNHUB_API_KEY || process.env.FINNHUB_KEY || 'd77fes9r01qp6aflfiigd77fes9r01qp6aflfij0';
 const BASE = 'https://finnhub.io/api/v1';
 
 function calcRSI(closes, period) {
@@ -43,33 +47,32 @@ export default async function handler(req, res) {
   var symbol = req.query && req.query.symbol;
   if (!symbol) return res.status(400).json({ error: 'Missing symbol' });
 
+  // Finnhub symbol for earnings/analyst data; Yahoo symbol for price history
   var sym = symbol;
   if (symbol === 'ATZ.TO') sym = 'ATZ:TSX';
   if (symbol === 'NOVO.TO') sym = 'NVO';
-
-  // Fetch quote, candles, earnings, recommendation in parallel
-  var to = Math.floor(Date.now() / 1000);
-  var from = to - 90 * 24 * 60 * 60;
+  var ySym = /^[A-Z]+\.[A-Z]$/.test(symbol) ? symbol.replace('.', '-') : symbol;
 
   var results = await Promise.all([
-    fhFetch('/quote?symbol=' + sym),
-    fhFetch('/stock/candle?symbol=' + sym + '&resolution=D&from=' + from + '&to=' + to),
+    yahooDailyCloses(ySym, '6mo'),
     fhFetch('/calendar/earnings?from=' + new Date().toISOString().split('T')[0] + '&to=' + new Date(Date.now() + 90*24*60*60*1000).toISOString().split('T')[0] + '&symbol=' + sym),
     fhFetch('/stock/recommendation?symbol=' + sym),
   ]);
 
-  var quote = results[0];
-  var candles = results[1];
-  var earningsData = results[2];
-  var recData = results[3];
+  var hist = results[0];
+  var earningsData = results[1];
+  var recData = results[2];
 
   // Quote check
-  if (!quote || !quote.c || quote.c === 0) {
+  if (!hist || !hist.price) {
     return res.status(502).json({ error: 'Quote unavailable', symbol: symbol });
   }
 
-  var price = quote.c;
-  var changePercent = parseFloat((quote.dp || ((quote.c - quote.pc) / quote.pc * 100)).toFixed(2));
+  var price = hist.price;
+  var changePercent = hist.prev ? parseFloat(((price - hist.prev) / hist.prev * 100).toFixed(2)) : 0;
+  // Last ~90 days of closes, matching the old Finnhub candle window
+  var allCloses = hist.points.map(function (p) { return p.close; });
+  var candles = { s: 'ok', c: allCloses.slice(-63) };
 
   // RSI + MA from candles
   var rsi = null, vsMA50 = null, momGap = 50;

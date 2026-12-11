@@ -2,22 +2,22 @@
 // Fetches earnings date, analyst target, 52wk high/low, volume data,
 // and company description from Yahoo Finance — server-side, no CORS issues
 
+import { yahooJson } from './_yahoo.js';
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET');
+  res.setHeader('Cache-Control', 's-maxage=3600, stale-while-revalidate=86400');
 
   const { symbol } = req.query;
   if (!symbol) return res.status(400).json({ error: 'Missing symbol' });
 
   try {
     // Added assetProfile to get longBusinessSummary (company description)
-    const url = `https://query1.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(symbol)}?modules=defaultKeyStatistics,calendarEvents,financialData,summaryDetail,assetProfile`;
-    const r = await fetch(url, {
-      headers: { 'User-Agent': 'Mozilla/5.0', 'Accept': 'application/json' },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!r.ok) return res.status(502).json({ error: 'Yahoo request failed' });
-    const data = await r.json();
+    const url = `https://query1.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(/^[A-Z]+\.[A-Z]$/.test(symbol) ? symbol.replace('.', '-') : symbol)}?modules=defaultKeyStatistics,calendarEvents,financialData,summaryDetail,assetProfile`;
+    // Yahoo now needs a cookie + crumb for quoteSummary (see _yahoo.js)
+    const data = await yahooJson(url);
+    if (!data) return res.status(502).json({ error: 'Yahoo request failed' });
     const result = data?.quoteSummary?.result?.[0];
     if (!result) return res.status(404).json({ error: 'No data' });
 
